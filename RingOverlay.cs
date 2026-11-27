@@ -91,7 +91,7 @@ sealed class Rings : Form {
    if(!Locked || Spec.Outline) Stroke(g,x,y,(float)RadiusPx,Color.FromArgb(88,234,255),dark);
    if(Spec.Inner) for(int n=0;n<Spec.Rings.Count;n++) {
     var item=Spec.Rings[n];
-    float r=(float)RingRadius(RadiusPx,VesselMm,item.Mm(Spec.ParticleMm));
+    float r=(float)Spec.ReferenceRadiusPx(RadiusPx,item);
     if(r>=RadiusPx-.5 || r<2) continue;
     Color color=Palette.Parse(item.Color);
     Stroke(g,x,y,r,color,dark);
@@ -218,6 +218,13 @@ public sealed class Preset {
  public int Version {get;set;}
  public double VesselMm {get;set;}
  public double ParticleMm {get;set;}
+ public double ParticlePx {get;set;}
+ // Version 1 is a physical preset. Version 2 depends on the preview scale.
+ internal bool UsesPixelDiameter {get{return Version==2;}}
+ internal double ReferenceRadiusPx(double outer,RingItem ring){
+  if(ring.Unit=="d"&&UsesPixelDiameter)return ring.Value*ParticlePx;
+  return 2*outer*ring.Mm(ParticleMm)/VesselMm;
+ }
  public bool Outline {get;set;}
  public bool Labels {get;set;}
  public bool Inner {get;set;}
@@ -228,7 +235,7 @@ public sealed class Preset {
   return p;
  }
  public void Validate() {
-  if(Version!=1||!(VesselMm>=1&&VesselMm<=5000)||!(ParticleMm>=0.01&&ParticleMm<=500)||Rings==null||Rings.Count>16)
+  if((Version!=1&&Version!=2)||(Version==2&&!(ParticlePx>=.01&&ParticlePx<=9600))||!(VesselMm>=1&&VesselMm<=5000)||!(ParticleMm>=0.01&&ParticleMm<=500)||Rings==null||Rings.Count>16)
    throw new FormatException("预设版本或尺寸不支持，最多 16 条参考圈。");
   foreach(var r in Rings) {
    if(r==null||!(r.Unit=="d"||r.Unit=="mm")||!(r.Value>0&&r.Value<=5000)||r.Label==null||r.Label.Length>24||r.Label.Any(char.IsControl))
@@ -363,7 +370,9 @@ sealed class RingEditor:Form {
 }
 sealed class PanelForm : Form {
  internal readonly Rings rings;
- readonly NumericUpDown vessel,particle,diameter,cx,cy;
+ readonly NumericUpDown vessel,particle, particlePx,diameter,cx,cy;
+ readonly ComboBox particleUnit;
+ bool pixelDraft;
  readonly CheckBox outer,labels,inner;
  readonly Label hint,state;
  internal readonly Panel scroll;
@@ -385,13 +394,20 @@ sealed class PanelForm : Form {
  Button ButtonFor(string label,Action call){var b=new Button{Text=label,AutoSize=true};b.Click+=delegate{call();};return b;}
  FlowLayoutPanel Buttons(params Control[] controls){var p=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=false};p.Controls.AddRange(controls);return p;}
  public PanelForm(){
-  Text="实验画面标尺 · 2.2";AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
+  Text="实验画面标尺 · 2.3";AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
   Font=new Font("Microsoft YaHei UI",9f);ClientSize=new Size(515,528);
   MinimumSize=new Size(445,445);StartPosition=FormStartPosition.Manual;
   var wa=Screen.FromPoint(Cursor.Position).WorkingArea;
   Location=new Point(wa.Left+18,wa.Top+22);
   rings=new Rings(new Point(wa.Left+wa.Width*2/3,wa.Top+wa.Height/2),Math.Min(300,wa.Height*.34));
-  vessel=Number(400,1,5000,3);particle=Number(14,.01m,500,3);
+  vessel=Number(400,1,5000,3);particle=Number(14,.01m,500,3);particle.Width=76;
+  particlePx=Number(42,.01m,9600,2);particlePx.Width=76;particlePx.Visible=false;
+  particlePx.Name="particlePixels";
+  particleUnit=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=51,Name="particleUnit"};
+  particleUnit.Items.AddRange(new object[]{"mm","px"});particleUnit.SelectedIndex=0;
+  particleUnit.AccessibleName="参考粒径的单位";
+  particlePx.AccessibleName="当前预览上的颗粒直径（屏幕像素）";
+  var particleInputs=Buttons(particleUnit,particle,particlePx);
   diameter=Number(Math.Round((decimal)rings.RadiusPx*2,1),70,9600,1);
   cx=Number(rings.CenterPx.X,-50000,50000,0);cy=Number(rings.CenterPx.Y,-50000,50000,0);
   outer=new CheckBox{Text="显示外圈",Checked=true,AutoSize=true};
@@ -401,7 +417,7 @@ sealed class PanelForm : Form {
   stack=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
    ColumnCount=2,Padding=new Padding(12,10,12,12),GrowStyle=TableLayoutPanelGrowStyle.AddRows};
   stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,62));stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,38));
-  Row(stack,"容器真实内径 (mm)",vessel);Row(stack,"颗粒直径 d (mm)",particle);
+  Row(stack,"容器真实内径 (mm)",vessel);Row(stack,"参考粒径 d",particleInputs);
   Row(stack,"外圈屏幕直径 (px)",diameter);Row(stack,"圆心屏幕 X (px)",cx);Row(stack,"圆心屏幕 Y (px)",cy);
   FullRow(stack,Buttons(outer,inner,labels));
   fitButton=ButtonFor("点选拟合",FitOverlay);lockButton=ButtonFor("锁定并点穿",delegate{SetLock(!rings.Locked);});
@@ -417,7 +433,18 @@ sealed class PanelForm : Form {
   wheelProc=MouseWheelHook;
   rings.VisibleChanged+=delegate{SyncWheel();};
   EnabledChanged+=delegate{SyncWheel();};
-  foreach(var n in new[]{vessel,particle})n.ValueChanged+=delegate{Apply();};
+  foreach(var n in new[]{vessel,particle,particlePx})n.ValueChanged+=delegate{Apply();};
+  particleUnit.SelectedIndexChanged+=delegate{
+   if(reading)return;
+   bool pixels=particleUnit.SelectedIndex==1;
+   reading=true;
+   if(pixels&&!pixelDraft){
+    decimal initial=Math.Round((decimal)(2*rings.RadiusPx*(double)particle.Value/(double)vessel.Value),2);
+    particlePx.Value=Math.Min(particlePx.Maximum,Math.Max(particlePx.Minimum,initial));
+    pixelDraft=true;
+   }
+   SetDiameterControls(pixels);reading=false;Apply();
+  };
   foreach(var n in new[]{diameter,cx,cy})n.ValueChanged+=delegate{if(!reading)fitNote="";Apply();};
   foreach(var c in new[]{outer,inner,labels})c.CheckedChanged+=delegate{Apply();};
  }
@@ -468,9 +495,14 @@ sealed class PanelForm : Form {
   reading=true;diameter.Value=Math.Round((decimal)(2*rings.RadiusPx),1);
   cx.Value=rings.CenterPx.X;cy.Value=rings.CenterPx.Y;reading=false;State();
  }
+ void SetDiameterControls(bool pixels){
+  particle.Visible=!pixels;particlePx.Visible=pixels;
+ }
  void Apply(){
   if(reading)return;
   rings.Spec.VesselMm=(double)vessel.Value;rings.Spec.ParticleMm=(double)particle.Value;
+  rings.Spec.Version=particleUnit.SelectedIndex==1?2:1;
+  rings.Spec.ParticlePx=rings.Spec.UsesPixelDiameter?(double)particlePx.Value:0.0;
   rings.Spec.Outline=outer.Checked;rings.Spec.Labels=labels.Checked;rings.Spec.Inner=inner.Checked;
   double r=(double)diameter.Value/2;var c=new Point((int)cx.Value,(int)cy.Value);
   if(c!=rings.CenterPx||Math.Abs(r-rings.RadiusPx)>.026){rings.RadiusPx=r;rings.CenterPx=c;rings.UpdateGeometry();}else rings.Invalidate();
@@ -480,7 +512,9 @@ sealed class PanelForm : Form {
   state.Text=String.Format("当前比例 {0:0.00} px/mm    •    参考圈 {1} 条",2*rings.RadiusPx/rings.VesselMm,rings.Spec.Rings.Count)
    +(hot1&&hot2?"\nCtrl+Alt+F8 锁定 / F9 显隐":"\n热键不可用时请用按钮");
   if(fitNote.Length>0)state.Text+="\n"+fitNote;
-  int outside=rings.Spec.Rings.Count(r=>r.Mm(rings.Spec.ParticleMm)>=rings.VesselMm/2);
+  if(rings.Spec.UsesPixelDiameter)
+   state.Text+=String.Format("\n固定 d = {0:0.##} 屏幕 px；预览缩放后请重测。",rings.Spec.ParticlePx);
+  int outside=rings.Spec.Rings.Count(r=>rings.Spec.ReferenceRadiusPx(rings.RadiusPx,r)>=rings.RadiusPx-.5);
   if(outside>0)state.Text+="\n"+outside+" 条参考圈达到或超过容器半径，未显示。";
  }
  internal void SetLock(bool value){
@@ -494,10 +528,13 @@ sealed class PanelForm : Form {
  internal void SetPreset(Preset p){
   p.Validate();reading=true;rings.Spec=p;
   vessel.Value=(decimal)p.VesselMm;particle.Value=(decimal)p.ParticleMm;
+  pixelDraft=p.UsesPixelDiameter;
+  if(pixelDraft)particlePx.Value=(decimal)p.ParticlePx;
+  particleUnit.SelectedIndex=pixelDraft?1:0;SetDiameterControls(pixelDraft);
   outer.Checked=p.Outline;inner.Checked=p.Inner;labels.Checked=p.Labels;
   reading=false;
   if(rings.Locked)SetLock(false);
-  fitNote="已导入物理参数；请重新对齐外圈。";rings.Invalidate();State();
+  fitNote=p.UsesPixelDiameter?"已导入像素预设；请重新对齐外圈并核对预览上的 d。":"已导入物理参数；请重新对齐外圈。";rings.Invalidate();State();
  }
  void EditRings(){
   using(var dialog=new RingEditor(rings.Spec))if(dialog.ShowDialog(this)==DialogResult.OK){rings.Spec.Rings=dialog.Output;rings.Invalidate();State();}
@@ -562,6 +599,14 @@ static class Program {
   try{
    p.Rings.Add(new RingItem{Value=50,Unit="mm",Label="test",Color="#12AB87"});
    p.SaveFile(temp);string raw=File.ReadAllText(temp);
+   var pixel=Preset.LoadFile(temp);pixel.Version=2;pixel.ParticlePx=70;
+   pixel.SaveFile(temp);pixel=Preset.LoadFile(temp);
+   Need(pixel.UsesPixelDiameter&&pixel.ParticlePx==70,"pixel preset round trip");
+   Need(pixel.ReferenceRadiusPx(320,pixel.Rings[1])==280&&pixel.ReferenceRadiusPx(450,pixel.Rings[1])==280,"4d fixed at 280 px despite resize");
+   Need(pixel.ReferenceRadiusPx(320,pixel.Rings[4])==80,"mm circle uses vessel scale in pixel mode");
+   pixel.ParticlePx=0;bool badPixel=false;try{pixel.Validate();}catch(FormatException){badPixel=true;}
+   Need(badPixel,"reject zero pixel diameter");
+   File.WriteAllText(temp,raw);
    Need(!raw.Contains("Center")&&!raw.Contains("RadiusPx"),"no screen coordinates");
    p=Preset.LoadFile(temp);Need(p.Rings[4].Mm(17)==50&&p.Rings[4].Color=="#12AB87","mm ignores particle size and color round-trip");
    File.WriteAllText(temp,raw.Replace("#12AB87","#FF00FF"));
@@ -610,6 +655,13 @@ static class Program {
    ring.Show();Application.DoEvents();
    Need(ring.TopMost&&ring.TransparencyKey==ring.BackColor,"transparent topmost");
    Need(ring.CenterPx==mid&&Math.Abs(ring.RadiusPx-258)<.6,"fit applied to actual overlay");
+   var unit=(ComboBox)panel.Controls.Find("particleUnit",true).Single();
+   var pixels=(NumericUpDown)panel.Controls.Find("particlePixels",true).Single();
+   Need(!ring.Spec.UsesPixelDiameter&&!pixels.Visible,"old preset defaults to mm");
+   unit.SelectedIndex=1;pixels.Value=70;
+   Need(pixels.Visible&&pixels.Right<=pixels.Parent.ClientSize.Width&&ring.Spec.UsesPixelDiameter&&ring.Spec.ReferenceRadiusPx(300,ring.Spec.Rings[1])==280,"UI selects pixel diameter");
+   unit.SelectedIndex=0;
+   Need(!pixels.Visible&&!ring.Spec.UsesPixelDiameter&&ring.Spec.ParticleMm==14,"switch back preserves mm");
    var panelKey=Message.Create(panel.Handle,0x100,new IntPtr((int)Keys.Right),IntPtr.Zero);
    Need(panel.PreProcessMessage(ref panelKey)&&ring.CenterPx==new Point(mid.X+5,mid.Y),"right arrow from panel");
    var ringKey=Message.Create(ring.Handle,0x100,new IntPtr((int)Keys.Left),IntPtr.Zero);
@@ -666,6 +718,6 @@ static class Program {
    Need((Native.WindowFromPoint(pt)==ring.Handle||Native.WindowFromPoint(pt)==ring.InputHandle),"unlock restores hit");
    panel.Close();bg.Close();
   }
-  File.WriteAllText(log,"PASS: preset JSON round trip, mixed d/mm, malformed color, UI editor add/edit/remove/apply, fit exact and invalid inputs, mouse events in live dialog and calibrated overlay, default and scrolled footer, keyboard 5px/1px, blank disk mouse input, real wheel hover and focus, wheel scope and step, locking and click-through.");
+  File.WriteAllText(log,"PASS: old and pixel presets, fixed px diameter, mixed d/mm, malformed color, UI editor add/edit/remove/apply, fit exact and invalid inputs, mouse events in live dialog and calibrated overlay, default and scrolled footer, keyboard 5px/1px, blank disk mouse input, real wheel hover and focus, wheel scope and step, locking and click-through.");
  }
 }
