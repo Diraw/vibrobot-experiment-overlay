@@ -12,6 +12,15 @@ using System.Windows.Forms;
 
 static class Native {
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
+ public delegate IntPtr MouseProc(int code,IntPtr kind,IntPtr data);
+ [StructLayout(LayoutKind.Sequential)] public struct MouseInfo {public Point Point;public uint Data,Flags,Time;public UIntPtr Extra;}
+ [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SetWindowsHookEx(int type,MouseProc callback,IntPtr module,uint tid);
+ [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
+ [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook,int code,IntPtr kind,IntPtr data);
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string name);
+ [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+ [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
  public const int Style=-20, Transparent=0x20, Layered=0x80000, NoActivate=0x08000000;
  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr x);
  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -31,24 +40,38 @@ sealed class Rings : Form {
 
  public bool Locked;
  public Action Changed;
- Point grab, saved; bool dragging;
+ Point grab,saved;
+ Control dragSurface;
+ readonly RingInput input;
+ int wheelPending;
+ internal IntPtr InputHandle {get{return input.Handle;}}
  public Rings(Point c,double r) {
   CenterPx=c; RadiusPx=r;
   AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None;
   ShowInTaskbar=false; TopMost=true; StartPosition=FormStartPosition.Manual;
   BackColor=Key; TransparencyKey=Key; DoubleBuffered=true;
-  Opacity=1; UpdateGeometry();
+  Opacity=1;input=new RingInput(this);UpdateGeometry();
  }
  protected override bool ShowWithoutActivation { get { return true; } }
  public static double RingRadius(double outer,double vessel,double mm) { return outer*2*mm/vessel; }
  public void UpdateGeometry() {
   int half=(int)Math.Ceiling(RadiusPx)+25;
   Bounds=new Rectangle(CenterPx.X-half,CenterPx.Y-half,2*half+1,2*half+1);
+  input.Follow(this);
   Invalidate();
  }
+ void SyncInput(){
+  if(input==null||input.IsDisposed)return;
+  if(Visible&&!Locked){if(!input.Visible)input.Show(this);}
+  else{EndDrag();input.Hide();}
+ }
+ protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);SyncInput();}
+ protected override void Dispose(bool disposing){
+  if(disposing&&input!=null&&!input.IsDisposed)input.Dispose();
+  base.Dispose(disposing);
+ }
  public void Lock(bool value) {
-  if(value && dragging) {dragging=false;Capture=false;}
-  Locked=value;
+  Locked=value;wheelPending=0;SyncInput();
   int x=Native.GetWindowLong(Handle,Native.Style);
   x=Locked?(x|Native.Transparent|Native.Layered|Native.NoActivate):(x&~(Native.Transparent|Native.NoActivate));
   Native.SetWindowLong(Handle,Native.Style,x);
@@ -91,16 +114,32 @@ sealed class Rings : Form {
   g.DrawEllipse(dark,x-r,y-r,2*r,2*r);
   using(Pen pp=new Pen(c,2))g.DrawEllipse(pp,x-r,y-r,2*r,2*r);
  }
- protected override void OnMouseDown(MouseEventArgs e) {
-  if(Locked || e.Button!=MouseButtons.Left)return;
-  Activate();grab=Cursor.Position;saved=CenterPx;dragging=true;Capture=true;
+ internal void BeginDrag(Control surface,Point screen){
+  if(Locked||!Visible)return;
+  grab=screen;saved=CenterPx;dragSurface=surface;surface.Capture=true;
  }
- protected override void OnMouseMove(MouseEventArgs e) {
-  if(!dragging)return;
-  Point p=Cursor.Position;CenterPx=new Point(saved.X+p.X-grab.X,saved.Y+p.Y-grab.Y);
+ internal void DragFrom(Control surface,Point screen){
+  if(dragSurface!=surface||!surface.Capture||Locked)return;
+  CenterPx=new Point(Math.Max(-50000,Math.Min(50000,saved.X+screen.X-grab.X)),
+                     Math.Max(-50000,Math.Min(50000,saved.Y+screen.Y-grab.Y)));
   UpdateGeometry();if(Changed!=null)Changed();
  }
- protected override void OnMouseUp(MouseEventArgs e) { dragging=false;Capture=false; }
+ internal void EndDrag(){
+  var surface=dragSurface;dragSurface=null;
+  if(surface!=null&&surface.Capture)surface.Capture=false;
+ }
+ internal void LostCapture(Control surface){if(dragSurface==surface&&!surface.Capture)dragSurface=null;}
+ protected override void OnMouseDown(MouseEventArgs e){
+  if(e.Button==MouseButtons.Left){Activate();BeginDrag(this,PointToScreen(e.Location));}
+ }
+ protected override void OnMouseMove(MouseEventArgs e){DragFrom(this,PointToScreen(e.Location));}
+ protected override void OnMouseUp(MouseEventArgs e){if(e.Button==MouseButtons.Left)EndDrag();}
+ protected override void OnMouseCaptureChanged(EventArgs e){base.OnMouseCaptureChanged(e);LostCapture(this);}
+ internal bool AcceptsWheelAt(Point p){
+  if(Locked||!Visible||!IsHandleCreated)return false;
+  IntPtr hit=Native.WindowFromPoint(p);
+  return hit==Handle||(input.Visible&&hit==input.Handle);
+ }
  internal bool Nudge(Keys keyData) {
   if(Locked||!Visible)return false;
   Keys mods=keyData&Keys.Modifiers;
@@ -117,9 +156,46 @@ sealed class Rings : Form {
  protected override bool ProcessCmdKey(ref Message msg,Keys keyData){
   return Nudge(keyData)||base.ProcessCmdKey(ref msg,keyData);
  }
- protected override void OnMouseWheel(MouseEventArgs e) {
-  if(!Locked){RadiusPx=Math.Max(35,Math.Min(4800,RadiusPx+e.Delta/120*((ModifierKeys&Keys.Shift)==0?5:1)));UpdateGeometry();if(Changed!=null)Changed();}
+ internal bool ResizeFromWheel(int delta,bool fine){
+  if(Locked||!Visible||delta==0)return false;
+  wheelPending+=delta;int notches=wheelPending/120;wheelPending%=120;
+  if(notches!=0){
+   RadiusPx=Math.Max(35,Math.Min(4800,RadiusPx+notches*(fine?1:5)));
+   UpdateGeometry();if(Changed!=null)Changed();
+  }
+  return true;
  }
+ protected override void OnMouseWheel(MouseEventArgs e){ResizeFromWheel(e.Delta,(ModifierKeys&Keys.Shift)!=0);}
+}
+// A faint, circular input surface catches otherwise transparent pixels only while editing.
+sealed class RingInput : Form {
+ readonly Rings rings;
+ double lastRadius=-1;
+ public RingInput(Rings owner){
+  rings=owner;AutoScaleMode=AutoScaleMode.None;FormBorderStyle=FormBorderStyle.None;
+  ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;TopMost=true;
+  BackColor=Color.Black;Opacity=.015;Cursor=Cursors.SizeAll;
+ }
+ protected override bool ShowWithoutActivation {get{return true;}}
+ public void Follow(Rings owner){
+  int r=(int)Math.Ceiling(owner.RadiusPx);
+  Bounds=new Rectangle(owner.CenterPx.X-r,owner.CenterPx.Y-r,2*r+1,2*r+1);
+  if(lastRadius==owner.RadiusPx)return;
+  lastRadius=owner.RadiusPx;
+  float offset=(float)(r-owner.RadiusPx),d=(float)(2*owner.RadiusPx+1);
+  var previous=Region;
+  using(var circle=new GraphicsPath()){
+   circle.AddEllipse(offset,offset,d,d);Region=new Region(circle);
+  }
+  if(previous!=null)previous.Dispose();
+ }
+ protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left)rings.BeginDrag(this,PointToScreen(e.Location));}
+ protected override void OnMouseMove(MouseEventArgs e){rings.DragFrom(this,PointToScreen(e.Location));}
+ protected override void OnMouseUp(MouseEventArgs e){if(e.Button==MouseButtons.Left)rings.EndDrag();}
+ protected override void OnMouseCaptureChanged(EventArgs e){base.OnMouseCaptureChanged(e);rings.LostCapture(this);}
+ protected override void OnMouseWheel(MouseEventArgs e){rings.ResizeFromWheel(e.Delta,(ModifierKeys&Keys.Shift)!=0);}
+ protected override bool ProcessCmdKey(ref Message m,Keys key){return rings.Nudge(key)||base.ProcessCmdKey(ref m,key);}
+ protected override void WndProc(ref Message m){if(m.Msg==0x02E0){m.Result=IntPtr.Zero;return;}base.WndProc(ref m);}
 }
 
 static class Palette {
@@ -294,6 +370,8 @@ sealed class PanelForm : Form {
  internal readonly TableLayoutPanel stack;
  readonly Button lockButton,toggle,fitButton;
  bool reading,hot1,hot2,fitting;
+ IntPtr wheelHook;
+ readonly Native.MouseProc wheelProc;
  string fitNote="";
  NumericUpDown Number(decimal value,decimal min,decimal max,int decimals){
   return new NumericUpDown{Minimum=min,Maximum=max,Value=value,DecimalPlaces=decimals,Increment=decimals==0?1:.1m,Width=112,TextAlign=HorizontalAlignment.Right};
@@ -307,7 +385,7 @@ sealed class PanelForm : Form {
  Button ButtonFor(string label,Action call){var b=new Button{Text=label,AutoSize=true};b.Click+=delegate{call();};return b;}
  FlowLayoutPanel Buttons(params Control[] controls){var p=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=false};p.Controls.AddRange(controls);return p;}
  public PanelForm(){
-  Text="实验画面标尺 · 2.1";AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
+  Text="实验画面标尺 · 2.2";AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
   Font=new Font("Microsoft YaHei UI",9f);ClientSize=new Size(515,528);
   MinimumSize=new Size(445,445);StartPosition=FormStartPosition.Manual;
   var wa=Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -331,11 +409,14 @@ sealed class PanelForm : Form {
   FullRow(stack,Buttons(fitButton,lockButton,toggle));
   FullRow(stack,Buttons(ButtonFor("编辑参考圈",EditRings),ButtonFor("导入预设",ImportPreset),ButtonFor("导出预设",ExportPreset)));
   state=new Label{AutoSize=true,ForeColor=Color.FromArgb(0,83,101),Margin=new Padding(4,7,4,4),MaximumSize=new Size(428,0)};
-  hint=new Label{Text="方向键移动 5 px；Shift + 方向键微调 1 px。\n滚轮调大小；Shift + 滚轮微调。\n预览移动或缩放后，请重新对齐。",AutoSize=true,Margin=new Padding(4,6,4,4)};
+  hint=new Label{Text="方向键移动 5 px；Shift + 方向键微调 1 px。\n叠圈内可拖动；悬停或设置窗口有焦点时滚轮缩放。\nShift + 滚轮微调。\n预览移动或缩放后，请重新对齐。",AutoSize=true,Margin=new Padding(4,6,4,4)};
   FullRow(stack,state);FullRow(stack,hint);scroll.Controls.Add(stack);Controls.Add(scroll);
   scroll.SizeChanged+=delegate{WrapText();};
   scroll.Layout+=delegate{WrapText();};
   rings.Changed=delegate{fitNote="";ReadGeometry();};
+  wheelProc=MouseWheelHook;
+  rings.VisibleChanged+=delegate{SyncWheel();};
+  EnabledChanged+=delegate{SyncWheel();};
   foreach(var n in new[]{vessel,particle})n.ValueChanged+=delegate{Apply();};
   foreach(var n in new[]{diameter,cx,cy})n.ValueChanged+=delegate{if(!reading)fitNote="";Apply();};
   foreach(var c in new[]{outer,inner,labels})c.CheckedChanged+=delegate{Apply();};
@@ -353,8 +434,35 @@ sealed class PanelForm : Form {
   return base.ProcessCmdKey(ref msg,keyData);
  }
  protected override void OnShown(EventArgs e){
-  base.OnShown(e);WrapText();rings.Show();
+  base.OnShown(e);WrapText();rings.Show();Activate();
   hot1=Native.RegisterHotKey(Handle,71,3|0x4000,0x77);hot2=Native.RegisterHotKey(Handle,72,3|0x4000,0x78);State();
+ }
+ void SyncWheel(){
+  bool active=Enabled&&!fitting&&rings.Visible&&!rings.Locked;
+  if(active&&wheelHook==IntPtr.Zero)
+   wheelHook=Native.SetWindowsHookEx(14,wheelProc,Native.GetModuleHandle(null),0);
+  else if(!active)StopWheel();
+ }
+ void StopWheel(){
+  if(wheelHook!=IntPtr.Zero){Native.UnhookWindowsHookEx(wheelHook);wheelHook=IntPtr.Zero;}
+ }
+ internal bool RouteWheel(Point pt,IntPtr foreground){
+  return Enabled&&Native.IsWindowEnabled(Handle)&&!fitting&&rings.Visible&&!rings.Locked&&
+   (foreground==Handle||rings.AcceptsWheelAt(pt));
+ }
+ IntPtr MouseWheelHook(int code,IntPtr kind,IntPtr data){
+  if(code>=0&&kind.ToInt64()==0x20A){
+   var m=(Native.MouseInfo)Marshal.PtrToStructure(data,typeof(Native.MouseInfo));
+   if(RouteWheel(m.Point,Native.GetForegroundWindow())){
+    int delta=(short)(m.Data>>16);bool fine=(ModifierKeys&Keys.Shift)!=0;
+    if(delta!=0){BeginInvoke(new Action(delegate{if(Enabled&&!fitting)rings.ResizeFromWheel(delta,fine);}));return new IntPtr(1);}
+   }
+  }
+  return Native.CallNextHookEx(wheelHook,code,kind,data);
+ }
+ protected override void OnMouseWheel(MouseEventArgs e){
+  if(!fitting&&Enabled&&rings.ResizeFromWheel(e.Delta,(ModifierKeys&Keys.Shift)!=0))return;
+  base.OnMouseWheel(e);
  }
  void ReadGeometry(){
   reading=true;diameter.Value=Math.Round((decimal)(2*rings.RadiusPx),1);
@@ -377,7 +485,7 @@ sealed class PanelForm : Form {
  }
  internal void SetLock(bool value){
   if(fitting)return;
-  rings.Lock(value);
+  rings.Lock(value);SyncWheel();
   foreach(var n in new[]{diameter,cx,cy})n.Enabled=!value;
   fitButton.Enabled=!value;
   lockButton.Text=value?"解锁以调整":"锁定并点穿";
@@ -422,6 +530,7 @@ sealed class PanelForm : Form {
   base.WndProc(ref m);
  }
  protected override void OnFormClosed(FormClosedEventArgs e){
+  StopWheel();
   if(hot1)Native.UnregisterHotKey(Handle,71);if(hot2)Native.UnregisterHotKey(Handle,72);
   rings.Dispose();base.OnFormClosed(e);
  }
@@ -436,6 +545,9 @@ static class Program {
  }
  static Point[] Sample(Point mid,double w,double h,int count){
   return Enumerable.Range(0,count).Select(i=>new Point(mid.X+(int)Math.Round(w*Math.Cos(2*Math.PI*i/count)),mid.Y+(int)Math.Round(h*Math.Sin(2*Math.PI*i/count)))).ToArray();
+ }
+ static void WaitForWheel(Func<bool> done){
+  for(int i=0;i<30&&!done();i++){Application.DoEvents();System.Threading.Thread.Sleep(10);}
  }
  static void Test(string image,string config,string log){
   Point c=new Point(-500,200);CircleFit f;string why;
@@ -456,7 +568,7 @@ static class Program {
    bool rejected=false;try{Preset.LoadFile(temp);}catch(FormatException){rejected=true;}Need(rejected,"bad color rejected");
   }finally{File.Delete(temp);}
   using(var bmp=new Bitmap(image))
-  using(var bg=new Form{FormBorderStyle=FormBorderStyle.None,StartPosition=FormStartPosition.CenterScreen,ClientSize=new Size(620,620),TopMost=true})
+  using(var bg=new Form{FormBorderStyle=FormBorderStyle.None,StartPosition=FormStartPosition.CenterScreen,ClientSize=new Size(620,620)})
   using(var img=new PictureBox{Dock=DockStyle.Fill,Image=bmp,SizeMode=PictureBoxSizeMode.StretchImage})
   using(var panel=new PanelForm()){
    bg.Controls.Add(img);bg.Show();panel.Show();Application.DoEvents();
@@ -512,15 +624,48 @@ static class Program {
    Need(footerBottom<=panel.scroll.ClientSize.Height,"compact window scroll exposes the full footer");
    panel.ClientSize=original;Application.DoEvents();
    var pt=new Point(mid.X+(int)Math.Round(ring.RadiusPx),mid.Y);
-   Need(Native.WindowFromPoint(pt)==ring.Handle,"unlocked ring receives hit");
+   Need((Native.WindowFromPoint(pt)==ring.Handle||Native.WindowFromPoint(pt)==ring.InputHandle),"unlocked ring receives hit");
+   Point inside=new Point(mid.X+110,mid.Y+99), outside=new Point(mid.X+220,mid.Y+220);
+   Need(Native.WindowFromPoint(inside)==ring.InputHandle,"blank interior receives input");
+   Need(!ring.AcceptsWheelAt(outside),"square corners do not intercept input");
+   Need(panel.RouteWheel(inside,bg.Handle)&&panel.RouteWheel(outside,panel.Handle)&&!panel.RouteWheel(outside,bg.Handle),"wheel scoped to hover or settings focus");
+   var ip=Control.FromHandle(ring.InputHandle).PointToClient(inside);
+   var press=new IntPtr((ip.X&65535)|((ip.Y&65535)<<16));
+   var move=new IntPtr(((ip.X+13)&65535)|(((ip.Y-11)&65535)<<16));
+   Native.SendMessage(ring.InputHandle,0x201,new IntPtr(1),press);
+   Native.SendMessage(ring.InputHandle,0x200,new IntPtr(1),move);
+   Native.SendMessage(ring.InputHandle,0x202,IntPtr.Zero,press);
+   Need(ring.CenterPx==new Point(mid.X+13,mid.Y-11),"drag from blank interior");
+   ring.CenterPx=mid;ring.UpdateGeometry();
+   double oldR=ring.RadiusPx;
+   Need(ring.ResizeFromWheel(60,false)&&ring.RadiusPx==oldR,"partial wheel detent");
+   Need(ring.ResizeFromWheel(60,false)&&ring.RadiusPx==oldR+5,"complete detent resizes");
+   Need(ring.ResizeFromWheel(-120,true)&&ring.RadiusPx==oldR+4,"shift wheel refines");
+   ring.RadiusPx=oldR;ring.UpdateGeometry();
+   var originalCursor=Cursor.Position;
+   try{
+    bg.Activate();Application.DoEvents();
+    Need(Native.GetForegroundWindow()==bg.Handle,"background view focused for hover wheel test");
+    Cursor.Position=inside;Application.DoEvents();
+    Native.mouse_event(0x0800,0,0,120,UIntPtr.Zero);
+    WaitForWheel(delegate{return ring.RadiusPx==oldR+5;});
+    Need(ring.RadiusPx==oldR+5,"real wheel over blank interior without overlay focus");
+    panel.Activate();Application.DoEvents();
+    Need(Native.GetForegroundWindow()==panel.Handle,"settings focused for wheel test");
+    Cursor.Position=outside;Application.DoEvents();
+    Native.mouse_event(0x0800,0,0,unchecked((uint)-120),UIntPtr.Zero);
+    WaitForWheel(delegate{return ring.RadiusPx==oldR;});
+    Need(ring.RadiusPx==oldR,"real wheel with settings focused and cursor outside overlay");
+   }finally{Cursor.Position=originalCursor;}
    panel.SetLock(true);Application.DoEvents();
+   Need(Native.WindowFromPoint(inside)!=ring.InputHandle&&!panel.RouteWheel(inside,panel.Handle),"locked interior click and wheel pass through");
    Need(Native.WindowFromPoint(pt)!=ring.Handle,"locked stroke click-through");
    Need(!ring.Nudge(Keys.Right)&&ring.CenterPx==mid,"keyboard cannot move a locked overlay");
    Need(Math.Abs(Rings.RingRadius(ring.RadiusPx,400,84)-ring.RadiusPx*.42)<1e-8,"calibrated ring pixels");
    panel.SetLock(false);Application.DoEvents();
-   Need(Native.WindowFromPoint(pt)==ring.Handle,"unlock restores hit");
+   Need((Native.WindowFromPoint(pt)==ring.Handle||Native.WindowFromPoint(pt)==ring.InputHandle),"unlock restores hit");
    panel.Close();bg.Close();
   }
-  File.WriteAllText(log,"PASS: preset JSON round trip, mixed d/mm, malformed color, UI editor add/edit/remove/apply, fit exact and invalid inputs, mouse events in live dialog and calibrated overlay, default and scrolled footer, keyboard 5px/1px, locking and click-through.");
+  File.WriteAllText(log,"PASS: preset JSON round trip, mixed d/mm, malformed color, UI editor add/edit/remove/apply, fit exact and invalid inputs, mouse events in live dialog and calibrated overlay, default and scrolled footer, keyboard 5px/1px, blank disk mouse input, real wheel hover and focus, wheel scope and step, locking and click-through.");
  }
 }
