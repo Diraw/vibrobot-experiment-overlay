@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Collections.Generic;
 using System.Linq;
@@ -371,7 +371,8 @@ sealed class RingEditor:Form {
 sealed class PanelForm : Form {
  internal readonly Rings rings;
  readonly NumericUpDown vessel,particle, particlePx,diameter,cx,cy;
- readonly ComboBox particleUnit;
+ readonly RadioButton unitMm,unitPx;
+ readonly Label particleLabel;
  bool pixelDraft;
  readonly CheckBox outer,labels,inner;
  readonly Label hint,state;
@@ -385,29 +386,39 @@ sealed class PanelForm : Form {
  NumericUpDown Number(decimal value,decimal min,decimal max,int decimals){
   return new NumericUpDown{Minimum=min,Maximum=max,Value=value,DecimalPlaces=decimals,Increment=decimals==0?1:.1m,Width=112,TextAlign=HorizontalAlignment.Right};
  }
- void Row(TableLayoutPanel t,string name,Control value){
+ Label Row(TableLayoutPanel t,string name,Control value){
   int row=t.RowCount++;t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-  t.Controls.Add(new Label{Text=name,AutoSize=true,Anchor=AnchorStyles.Left,Margin=new Padding(4,8,8,8)},0,row);
+  var label=new Label{Text=name,AutoSize=true,Anchor=AnchorStyles.Left,Margin=new Padding(4,4,8,4)};
+  t.Controls.Add(label,0,row);
   t.Controls.Add(value,1,row);
+  return label;
  }
  void FullRow(TableLayoutPanel t,Control c){int i=t.RowCount++;t.RowStyles.Add(new RowStyle(SizeType.AutoSize));t.Controls.Add(c,0,i);t.SetColumnSpan(c,2);}
  Button ButtonFor(string label,Action call){var b=new Button{Text=label,AutoSize=true};b.Click+=delegate{call();};return b;}
  FlowLayoutPanel Buttons(params Control[] controls){var p=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=false};p.Controls.AddRange(controls);return p;}
  public PanelForm(){
-  Text="实验画面标尺 · 2.3";AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
+  Text="实验画面标尺 · 2.3.1";AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
   Font=new Font("Microsoft YaHei UI",9f);ClientSize=new Size(515,528);
   MinimumSize=new Size(445,445);StartPosition=FormStartPosition.Manual;
   var wa=Screen.FromPoint(Cursor.Position).WorkingArea;
   Location=new Point(wa.Left+18,wa.Top+22);
   rings=new Rings(new Point(wa.Left+wa.Width*2/3,wa.Top+wa.Height/2),Math.Min(300,wa.Height*.34));
-  vessel=Number(400,1,5000,3);particle=Number(14,.01m,500,3);particle.Width=76;
-  particlePx=Number(42,.01m,9600,2);particlePx.Width=76;particlePx.Visible=false;
+  vessel=Number(400,1,5000,3);particle=Number(14,.01m,500,3);
+  particlePx=Number(42,.01m,9600,2);particlePx.Visible=false;
   particlePx.Name="particlePixels";
-  particleUnit=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=51,Name="particleUnit"};
-  particleUnit.Items.AddRange(new object[]{"mm","px"});particleUnit.SelectedIndex=0;
-  particleUnit.AccessibleName="参考粒径的单位";
   particlePx.AccessibleName="当前预览上的颗粒直径（屏幕像素）";
-  var particleInputs=Buttons(particleUnit,particle,particlePx);
+  particle.Location=particlePx.Location=Point.Empty;
+  var particleInputs=new Panel{Width=particle.Width,Height=Math.Max(particle.Height,particlePx.Height)+2,Anchor=AnchorStyles.Left};
+  particleInputs.Controls.Add(particle);particleInputs.Controls.Add(particlePx);
+  unitMm=new RadioButton{Text="毫米",Name="particleUnitMm",AutoSize=true,Checked=true,Anchor=AnchorStyles.Left};
+  unitPx=new RadioButton{Text="像素",Name="particleUnitPx",AutoSize=true,Anchor=AnchorStyles.Left};
+  unitMm.AccessibleName="按真实毫米粒径";
+  unitPx.AccessibleName="按屏幕像素粒径";
+  var unitOptions=new TableLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+   ColumnCount=2,RowCount=1,Anchor=AnchorStyles.Left,Margin=new Padding(0)};
+  unitOptions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+  unitOptions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+  unitOptions.Controls.Add(unitMm,0,0);unitOptions.Controls.Add(unitPx,1,0);
   diameter=Number(Math.Round((decimal)rings.RadiusPx*2,1),70,9600,1);
   cx=Number(rings.CenterPx.X,-50000,50000,0);cy=Number(rings.CenterPx.Y,-50000,50000,0);
   outer=new CheckBox{Text="显示外圈",Checked=true,AutoSize=true};
@@ -415,9 +426,10 @@ sealed class PanelForm : Form {
   labels=new CheckBox{Text="显示标签",Checked=true,AutoSize=true};
   scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
   stack=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
-   ColumnCount=2,Padding=new Padding(12,10,12,12),GrowStyle=TableLayoutPanelGrowStyle.AddRows};
+   ColumnCount=2,Padding=new Padding(12,8,12,8),GrowStyle=TableLayoutPanelGrowStyle.AddRows};
   stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,62));stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,38));
-  Row(stack,"容器真实内径 (mm)",vessel);Row(stack,"参考粒径 d",particleInputs);
+  Row(stack,"容器真实内径 (mm)",vessel);Row(stack,"粒径单位",unitOptions);
+  particleLabel=Row(stack,"参考粒径 d (mm)",particleInputs);
   Row(stack,"外圈屏幕直径 (px)",diameter);Row(stack,"圆心屏幕 X (px)",cx);Row(stack,"圆心屏幕 Y (px)",cy);
   FullRow(stack,Buttons(outer,inner,labels));
   fitButton=ButtonFor("点选拟合",FitOverlay);lockButton=ButtonFor("锁定并点穿",delegate{SetLock(!rings.Locked);});
@@ -425,7 +437,7 @@ sealed class PanelForm : Form {
   FullRow(stack,Buttons(fitButton,lockButton,toggle));
   FullRow(stack,Buttons(ButtonFor("编辑参考圈",EditRings),ButtonFor("导入预设",ImportPreset),ButtonFor("导出预设",ExportPreset)));
   state=new Label{AutoSize=true,ForeColor=Color.FromArgb(0,83,101),Margin=new Padding(4,7,4,4),MaximumSize=new Size(428,0)};
-  hint=new Label{Text="方向键移动 5 px；Shift + 方向键微调 1 px。\n叠圈内可拖动；悬停或设置窗口有焦点时滚轮缩放。\nShift + 滚轮微调。\n预览移动或缩放后，请重新对齐。",AutoSize=true,Margin=new Padding(4,6,4,4)};
+  hint=new Label{Text="方向键移动 5 px；Shift + 方向键微调 1 px。\n叠圈内可拖动；滚轮缩放，Shift + 滚轮微调。\n预览移动或缩放后，请重新对齐。",AutoSize=true,Margin=new Padding(4,6,4,4)};
   FullRow(stack,state);FullRow(stack,hint);scroll.Controls.Add(stack);Controls.Add(scroll);
   scroll.SizeChanged+=delegate{WrapText();};
   scroll.Layout+=delegate{WrapText();};
@@ -434,9 +446,9 @@ sealed class PanelForm : Form {
   rings.VisibleChanged+=delegate{SyncWheel();};
   EnabledChanged+=delegate{SyncWheel();};
   foreach(var n in new[]{vessel,particle,particlePx})n.ValueChanged+=delegate{Apply();};
-  particleUnit.SelectedIndexChanged+=delegate{
+  unitPx.CheckedChanged+=delegate{
    if(reading)return;
-   bool pixels=particleUnit.SelectedIndex==1;
+   bool pixels=unitPx.Checked;
    reading=true;
    if(pixels&&!pixelDraft){
     decimal initial=Math.Round((decimal)(2*rings.RadiusPx*(double)particle.Value/(double)vessel.Value),2);
@@ -497,11 +509,12 @@ sealed class PanelForm : Form {
  }
  void SetDiameterControls(bool pixels){
   particle.Visible=!pixels;particlePx.Visible=pixels;
+  particleLabel.Text=pixels?"参考粒径 d (px)":"参考粒径 d (mm)";
  }
  void Apply(){
   if(reading)return;
   rings.Spec.VesselMm=(double)vessel.Value;rings.Spec.ParticleMm=(double)particle.Value;
-  rings.Spec.Version=particleUnit.SelectedIndex==1?2:1;
+  rings.Spec.Version=unitPx.Checked?2:1;
   rings.Spec.ParticlePx=rings.Spec.UsesPixelDiameter?(double)particlePx.Value:0.0;
   rings.Spec.Outline=outer.Checked;rings.Spec.Labels=labels.Checked;rings.Spec.Inner=inner.Checked;
   double r=(double)diameter.Value/2;var c=new Point((int)cx.Value,(int)cy.Value);
@@ -509,11 +522,13 @@ sealed class PanelForm : Form {
   State();
  }
  void State(){
-  state.Text=String.Format("当前比例 {0:0.00} px/mm    •    参考圈 {1} 条",2*rings.RadiusPx/rings.VesselMm,rings.Spec.Rings.Count)
+  bool px=rings.Spec.UsesPixelDiameter;
+  state.Text=String.Format("{0:0.00} px/mm · {1} 条参考圈",2*rings.RadiusPx/rings.VesselMm,rings.Spec.Rings.Count)
+   +(px?String.Format(" · d = {0:0.##} px",rings.Spec.ParticlePx):"")
    +(hot1&&hot2?"\nCtrl+Alt+F8 锁定 / F9 显隐":"\n热键不可用时请用按钮");
   if(fitNote.Length>0)state.Text+="\n"+fitNote;
-  if(rings.Spec.UsesPixelDiameter)
-   state.Text+=String.Format("\n固定 d = {0:0.##} 屏幕 px；预览缩放后请重测。",rings.Spec.ParticlePx);
+  hint.Text="可拖动叠圈、方向键移动、滚轮缩放；Shift 微调。\n"+(px?"预览缩放后，请重新对齐、重测 d。":"预览移动或缩放后，请重新对齐。");
+
   int outside=rings.Spec.Rings.Count(r=>rings.Spec.ReferenceRadiusPx(rings.RadiusPx,r)>=rings.RadiusPx-.5);
   if(outside>0)state.Text+="\n"+outside+" 条参考圈达到或超过容器半径，未显示。";
  }
@@ -530,7 +545,8 @@ sealed class PanelForm : Form {
   vessel.Value=(decimal)p.VesselMm;particle.Value=(decimal)p.ParticleMm;
   pixelDraft=p.UsesPixelDiameter;
   if(pixelDraft)particlePx.Value=(decimal)p.ParticlePx;
-  particleUnit.SelectedIndex=pixelDraft?1:0;SetDiameterControls(pixelDraft);
+  if(pixelDraft)unitPx.Checked=true;else unitMm.Checked=true;
+  SetDiameterControls(pixelDraft);
   outer.Checked=p.Outline;inner.Checked=p.Inner;labels.Checked=p.Labels;
   reading=false;
   if(rings.Locked)SetLock(false);
@@ -577,7 +593,7 @@ static class Program {
  [STAThread] static int Main(string[] args){
   try{if(!Native.SetProcessDpiAwarenessContext(new IntPtr(-4)))Native.SetProcessDPIAware();}catch(EntryPointNotFoundException){Native.SetProcessDPIAware();}
   Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-  if(args.Length==4&&args[0]=="--test-static")try{Test(args[1],args[2],args[3]);return 0;}catch(Exception ex){File.WriteAllText(args[3],ex.ToString());return 1;}
+  if(args.Length==4&&args[0]=="--test-static")try{Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);Test(args[1],args[2],args[3]);return 0;}catch(Exception ex){File.WriteAllText(args[3],ex.ToString());return 1;}
   Application.Run(new PanelForm());return 0;
  }
  static Point[] Sample(Point mid,double w,double h,int count){
@@ -587,6 +603,7 @@ static class Program {
   for(int i=0;i<30&&!done();i++){Application.DoEvents();System.Threading.Thread.Sleep(10);}
  }
  static void Test(string image,string config,string log){
+  bool liveDesktop=Environment.GetEnvironmentVariable("OVERLAY_TEST_LAYOUT_ONLY")!="1";
   Point c=new Point(-500,200);CircleFit f;string why;
   Need(CircleFit.Try(Sample(c,260,260,8),out f,out why)&&Math.Abs(f.R-260)<.5&&Math.Abs(f.X-c.X)<.01,"fit exact with negative monitor coordinate");
   Need(!CircleFit.Try(Sample(c,260,205,8),out f,out why),"reject stretched image");
@@ -639,7 +656,7 @@ static class Program {
      var sample=Sample(mid,258,258,8);
      var client=pick.PointToClient(sample[0]);
      var packed=new IntPtr((client.X&65535)|((client.Y&65535)<<16));
-     Need(Native.WindowFromPoint(sample[0])==pick.Handle,"fitting overlay intercepts a click");
+     if(liveDesktop)Need(Native.WindowFromPoint(sample[0])==pick.Handle,"fitting overlay intercepts a click");
      Native.SendMessage(pick.Handle,0x201,new IntPtr(1),packed);
      Native.SendMessage(pick.Handle,0x204,new IntPtr(2),packed);
      foreach(var point in sample){
@@ -655,13 +672,17 @@ static class Program {
    ring.Show();Application.DoEvents();
    Need(ring.TopMost&&ring.TransparencyKey==ring.BackColor,"transparent topmost");
    Need(ring.CenterPx==mid&&Math.Abs(ring.RadiusPx-258)<.6,"fit applied to actual overlay");
-   var unit=(ComboBox)panel.Controls.Find("particleUnit",true).Single();
+   var unit=(RadioButton)panel.Controls.Find("particleUnitPx",true).Single();
+   var mm=(RadioButton)panel.Controls.Find("particleUnitMm",true).Single();
+   Need(mm.Checked&&!unit.Checked&&unit.Right<=unit.Parent.ClientSize.Width,"radio options readable by default");
    var pixels=(NumericUpDown)panel.Controls.Find("particlePixels",true).Single();
    Need(!ring.Spec.UsesPixelDiameter&&!pixels.Visible,"old preset defaults to mm");
-   unit.SelectedIndex=1;pixels.Value=70;
+   unit.PerformClick();pixels.Value=70;
+   Need(unit.Checked&&!mm.Checked,"pixel radio selects exclusively");
    Need(pixels.Visible&&pixels.Right<=pixels.Parent.ClientSize.Width&&ring.Spec.UsesPixelDiameter&&ring.Spec.ReferenceRadiusPx(300,ring.Spec.Rings[1])==280,"UI selects pixel diameter");
-   unit.SelectedIndex=0;
-   Need(!pixels.Visible&&!ring.Spec.UsesPixelDiameter&&ring.Spec.ParticleMm==14,"switch back preserves mm");
+   Need(panel.stack.Controls.OfType<Label>().Last().Bottom<panel.scroll.ClientSize.Height,"pixel mode warning and footer fit default layout");
+   mm.PerformClick();
+   Need(!pixels.Visible&&!ring.Spec.UsesPixelDiameter&&ring.Spec.ParticleMm==14,"millimetre radio switches back and preserves mm");
    var panelKey=Message.Create(panel.Handle,0x100,new IntPtr((int)Keys.Right),IntPtr.Zero);
    Need(panel.PreProcessMessage(ref panelKey)&&ring.CenterPx==new Point(mid.X+5,mid.Y),"right arrow from panel");
    var ringKey=Message.Create(ring.Handle,0x100,new IntPtr((int)Keys.Left),IntPtr.Zero);
@@ -675,6 +696,7 @@ static class Program {
    var footerBottom=panel.scroll.PointToClient(footer.PointToScreen(new Point(0,footer.Height))).Y;
    Need(footerBottom<=panel.scroll.ClientSize.Height,"compact window scroll exposes the full footer");
    panel.ClientSize=original;Application.DoEvents();
+   if(liveDesktop){
    var pt=new Point(mid.X+(int)Math.Round(ring.RadiusPx),mid.Y);
    Need((Native.WindowFromPoint(pt)==ring.Handle||Native.WindowFromPoint(pt)==ring.InputHandle),"unlocked ring receives hit");
    Point inside=new Point(mid.X+110,mid.Y+99), outside=new Point(mid.X+220,mid.Y+220);
@@ -716,8 +738,10 @@ static class Program {
    Need(Math.Abs(Rings.RingRadius(ring.RadiusPx,400,84)-ring.RadiusPx*.42)<1e-8,"calibrated ring pixels");
    panel.SetLock(false);Application.DoEvents();
    Need((Native.WindowFromPoint(pt)==ring.Handle||Native.WindowFromPoint(pt)==ring.InputHandle),"unlock restores hit");
+   }
    panel.Close();bg.Close();
   }
+  if(!liveDesktop){File.WriteAllText(log,"PASS: layout, presets, reference units, calibration, keyboard movement, and compact scroll; OS hit-testing and real mouse wheel not exercised.");return;}
   File.WriteAllText(log,"PASS: old and pixel presets, fixed px diameter, mixed d/mm, malformed color, UI editor add/edit/remove/apply, fit exact and invalid inputs, mouse events in live dialog and calibrated overlay, default and scrolled footer, keyboard 5px/1px, blank disk mouse input, real wheel hover and focus, wheel scope and step, locking and click-through.");
  }
 }
