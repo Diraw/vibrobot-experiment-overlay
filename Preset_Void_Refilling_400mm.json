@@ -1,0 +1,34 @@
+{
+  "Version": 1,
+  "VesselMm": 400,
+  "ParticleMm": 14,
+  "Outline": true,
+  "Labels": true,
+  "Inner": true,
+  "Rings": [
+    {
+      "Value": 3,
+      "Unit": "d",
+      "Label": "",
+      "Color": "#FEE05E"
+    },
+    {
+      "Value": 4,
+      "Unit": "d",
+      "Label": "",
+      "Color": "#4BEAA9"
+    },
+    {
+      "Value": 5,
+      "Unit": "d",
+      "Label": "",
+      "Color": "#FF9758"
+    },
+    {
+      "Value": 6,
+      "Unit": "d",
+      "Label": "",
+      "Color": "#CF9FFF"
+    }
+  ]
+}

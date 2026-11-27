@@ -1,0 +1,13 @@
+/dist/
+*.exe
+*.pdb
+*.zip
+*.png
+*.tif
+*.tiff
+*.log
+*.user
+/.vs/
+/bin/
+/obj/
+/local-presets/
